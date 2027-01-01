@@ -17,11 +17,6 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Restore uploaded icon resource
-        run: |
-          mkdir -p app/src/main/res/drawable
-          base64 -d app/src/main/res/drawable/neon_store_icon.jpg.b64 > app/src/main/res/drawable/neon_store_icon.jpg
-          cp app/src/main/res/drawable/neon_store_icon.jpg app/src/main/res/drawable/neon_store_banner.jpg
       - name: Build debug APK
         run: gradle --no-daemon assembleDebug
       - name: Package APK ZIP
@@ -29,12 +24,7 @@ jobs:
           test -s app/build/outputs/apk/debug/app-debug.apk
           mkdir -p release
           cp app/build/outputs/apk/debug/app-debug.apk release/Neon-App-Store-1.7.1-debug.apk
-          cat > release/README.txt <<'TXT'
-          Neon App Store 1.7.1 debug APK.
-          Android/Fire OS catalog and APK handoff.
-          iOS IPA files cannot be installed on Android or Fire TV.
-          Development build; not a signed production release.
-          TXT
+          printf '%s\n' 'Neon App Store 1.7.1 debug APK' 'Android / Fire OS catalog and APK handoff.' 'iOS IPA files cannot be installed on Android or Fire TV.' 'Development build; not a signed production release.' > release/README.txt
           sha256sum release/Neon-App-Store-1.7.1-debug.apk > release/SHA256SUMS.txt
           (cd release && zip -9 ../Neon-App-Store-1.7.1-debug-APK.zip ./*)
       - uses: actions/upload-artifact@v4
