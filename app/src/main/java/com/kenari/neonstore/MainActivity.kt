@@ -17,10 +17,12 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : Activity() {
     private lateinit var web: WebView
     private val worker = Executors.newSingleThreadExecutor()
+    private val installing = AtomicBoolean(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -36,88 +38,136 @@ class MainActivity : Activity() {
     }
 
     inner class StoreBridge {
-        @JavascriptInterface fun browseAndroidApps() { runOnUiThread { openUrl("https://f-droid.org/en/packages/") } }
-        @JavascriptInterface fun browseGames() { runOnUiThread { openUrl("https://f-droid.org/en/categories/games/") } }
+        @JavascriptInterface fun browseAndroidApps() = runOnUiThread { openUrl("https://f-droid.org/en/packages/") }
+        @JavascriptInterface fun browseGames() = runOnUiThread { openUrl("https://f-droid.org/en/categories/games/") }
         @JavascriptInterface fun openApp(packageName: String) {
-            runOnUiThread {
-                if (validPackage(packageName)) openUrl("https://f-droid.org/en/packages/$packageName/")
-            }
+            if (validPackage(packageName)) runOnUiThread { openUrl("https://f-droid.org/en/packages/$packageName/") }
         }
         @JavascriptInterface fun installApp(packageName: String) {
-            if (!validPackage(packageName)) return
+            if (!validPackage(packageName)) {
+                showMessage("Invalid app package identifier.")
+                return
+            }
+            if (!installing.compareAndSet(false, true)) {
+                showMessage("An install is already in progress.")
+                return
+            }
             runOnUiThread {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
-                    Toast.makeText(this@MainActivity, "Allow Neon App Store to install apps, then tap Install again.", Toast.LENGTH_LONG).show()
+                    installing.set(false)
+                    showMessage("Allow Neon App Store to install apps, then tap Install again.")
                     openInstallPermissionSettings()
-                    return@runOnUiThread
+                } else {
+                    showMessage("Downloading a compatible APK…")
+                    worker.execute { downloadAndInstall(packageName) }
                 }
-                Toast.makeText(this@MainActivity, "Finding the latest compatible APK…", Toast.LENGTH_SHORT).show()
             }
-            worker.execute { downloadAndRequestInstall(packageName) }
         }
-        @JavascriptInterface fun installApk() { runOnUiThread { openUrl("https://f-droid.org/en/packages/") } }
-        @JavascriptInterface fun permissions() { runOnUiThread { openInstallPermissionSettings() } }
+        @JavascriptInterface fun installApk() = runOnUiThread { showMessage("Use an app's Install button to download its APK.") }
+        @JavascriptInterface fun permissions() = runOnUiThread { openInstallPermissionSettings() }
     }
 
-    private fun validPackage(name: String) = name.matches(Regex("[A-Za-z0-9_.]+"))
+    private fun validPackage(name: String) = name.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))
 
-    private fun downloadAndRequestInstall(packageName: String) {
-        var connection: HttpURLConnection? = null
+    private fun showMessage(message: String) {
+        runOnUiThread { Toast.makeText(this, message, Toast.LENGTH_LONG).show() }
+    }
+
+    private fun downloadAndInstall(packageName: String) {
+        var indexConnection: HttpURLConnection? = null
+        var apkConnection: HttpURLConnection? = null
+        var sessionId = -1
         try {
-            connection = (URL("https://f-droid.org/repo/index-v1.json").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 20000
-                readTimeout = 30000
-                setRequestProperty("User-Agent", "NeonAppStore/1.7.4")
+            indexConnection = (URL("https://f-droid.org/repo/index-v1.json").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15000
+                readTimeout = 25000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "NeonAppStore/1.7.5")
             }
-            val index = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-            val versions = index.getJSONObject("packages").optJSONArray(packageName)
-                ?: throw Exception("This package was not found in the F-Droid repository.")
+            if (indexConnection.responseCode != HttpURLConnection.HTTP_OK) {
+                throw IllegalStateException("App catalog returned HTTP ${indexConnection.responseCode}.")
+            }
+            val indexText = indexConnection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val packages = JSONObject(indexText).optJSONObject("packages")
+                ?: throw IllegalStateException("The app catalog response was invalid.")
+            val versions = packages.optJSONArray(packageName)
+                ?: throw IllegalStateException("This app is not currently listed in the F-Droid repository.")
             var selected: JSONObject? = null
             for (i in 0 until versions.length()) {
-                val item = versions.getJSONObject(i)
+                val item = versions.optJSONObject(i) ?: continue
                 val minSdk = item.optInt("minSdkVersion", 1)
-                if (minSdk <= Build.VERSION.SDK_INT &&
-                    (selected == null || item.optLong("versionCode") > selected!!.optLong("versionCode"))) selected = item
+                val maxSdk = item.optInt("maxSdkVersion", Int.MAX_VALUE)
+                if (Build.VERSION.SDK_INT in minSdk..maxSdk &&
+                    (selected == null || item.optLong("versionCode") > selected.optLong("versionCode"))) {
+                    selected = item
+                }
             }
-            val apkName = selected?.optString("apkName")?.takeIf { it.isNotBlank() }
-                ?: throw Exception("No compatible APK was found for this Android version.")
-            val apkConnection = (URL("https://f-droid.org/repo/$apkName").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 20000
+            val apkName = selected?.optString("apkName")?.takeIf { it.isNotBlank() && !it.contains("..") }
+                ?: throw IllegalStateException("No compatible APK was found for this device.")
+            apkConnection = (URL("https://f-droid.org/repo/$apkName").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15000
                 readTimeout = 60000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "NeonAppStore/1.7.5")
+            }
+            if (apkConnection.responseCode != HttpURLConnection.HTTP_OK) {
+                throw IllegalStateException("APK download returned HTTP ${apkConnection.responseCode}.")
             }
             val installer = packageManager.packageInstaller
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
             params.setAppPackageName(packageName)
-            val sessionId = installer.createSession(params)
+            sessionId = installer.createSession(params)
             installer.openSession(sessionId).use { session ->
                 apkConnection.inputStream.use { input ->
                     session.openWrite("base.apk", 0, apkConnection.contentLengthLong).use { output ->
-                        input.copyTo(output)
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                        }
                         session.fsync(output)
                     }
                 }
-                val callback = Intent(this, InstallStatusReceiver::class.java).setAction("com.kenari.neonstore.INSTALL_STATUS")
-                val pending = PendingIntent.getBroadcast(this, sessionId, callback, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
+                val callback = Intent(this, InstallStatusReceiver::class.java).setAction(InstallStatusReceiver.ACTION_INSTALL_STATUS)
+                val pending = PendingIntent.getBroadcast(
+                    this, sessionId, callback,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                )
                 session.commit(pending.intentSender)
             }
-            runOnUiThread { Toast.makeText(this, "APK downloaded. Android will show its install confirmation.", Toast.LENGTH_LONG).show() }
-            apkConnection.disconnect()
+            showMessage("Download complete. Android will ask you to confirm installation.")
         } catch (e: Exception) {
-            runOnUiThread { Toast.makeText(this, "Install could not start: ${e.message ?: "download or compatibility error"}", Toast.LENGTH_LONG).show() }
-        } finally { connection?.disconnect() }
+            if (sessionId >= 0) {
+                try { packageManager.packageInstaller.abandonSession(sessionId) } catch (_: Exception) { }
+            }
+            showMessage("Could not install this app: ${e.message ?: "unknown error"}")
+        } finally {
+            indexConnection?.disconnect()
+            apkConnection?.disconnect()
+            installing.set(false)
+        }
     }
 
     private fun openUrl(url: String) {
         try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)) }
-        catch (_: Exception) { Toast.makeText(this, "No compatible browser is available.", Toast.LENGTH_LONG).show() }
+        catch (_: Exception) { showMessage("No compatible browser is available.") }
     }
 
     private fun openInstallPermissionSettings() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
-            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
-        } else Toast.makeText(this, "Install permission is already available to this app", Toast.LENGTH_LONG).show()
+            try { startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))) }
+            catch (_: Exception) { showMessage("Open Android Settings and allow installs for Neon App Store.") }
+        } else showMessage("Install permission is already available.")
     }
 
+    override fun onDestroy() {
+        worker.shutdown()
+        if (::web.isInitialized) web.destroy()
+        super.onDestroy()
+    }
+
+    @Deprecated("Back navigation")
     override fun onBackPressed() {
         if (::web.isInitialized && web.canGoBack()) web.goBack() else super.onBackPressed()
     }
