@@ -36,7 +36,7 @@ class InstallStatusReceiver : BroadcastReceiver() {
         }
         MainActivity.completeInstall()
         val text = if (status == PackageInstaller.STATUS_SUCCESS) "Installation completed."
-            else "Installation was not completed: \${message.ifBlank { "Android reported an installation error." }}"
+            else "Installation was not completed: ${message.ifBlank { "Android reported an installation error." }}"
         Toast.makeText(context, text, Toast.LENGTH_LONG).show()
     }
 }
