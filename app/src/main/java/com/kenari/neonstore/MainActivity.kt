@@ -20,9 +20,13 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : Activity() {
+    companion object {
+        private val installInProgress = AtomicBoolean(false)
+        fun completeInstall() { installInProgress.set(false) }
+    }
+
     private lateinit var web: WebView
     private val worker = Executors.newSingleThreadExecutor()
-    private val installing = AtomicBoolean(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -40,30 +44,26 @@ class MainActivity : Activity() {
     inner class StoreBridge {
         @JavascriptInterface fun browseAndroidApps() = runOnUiThread { openUrl("https://f-droid.org/en/packages/") }
         @JavascriptInterface fun browseGames() = runOnUiThread { openUrl("https://f-droid.org/en/categories/games/") }
-        @JavascriptInterface fun openApp(packageName: String) {
-            if (validPackage(packageName)) runOnUiThread { openUrl("https://f-droid.org/en/packages/$packageName/") }
-        }
         @JavascriptInterface fun installApp(packageName: String) {
             if (!validPackage(packageName)) {
                 showMessage("Invalid app package identifier.")
                 return
             }
-            if (!installing.compareAndSet(false, true)) {
-                showMessage("An install is already in progress.")
+            if (!installInProgress.compareAndSet(false, true)) {
+                showMessage("An install is already queued. Wait for Android to finish or cancel it before starting another.")
                 return
             }
             runOnUiThread {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
-                    installing.set(false)
+                    installInProgress.set(false)
                     showMessage("Allow Neon App Store to install apps, then tap Install again.")
                     openInstallPermissionSettings()
                 } else {
-                    showMessage("Downloading a compatible APK…")
+                    showMessage("Preparing the latest compatible APK…")
                     worker.execute { downloadAndInstall(packageName) }
                 }
             }
         }
-        @JavascriptInterface fun installApk() = runOnUiThread { showMessage("Use an app's Install button to download its APK.") }
         @JavascriptInterface fun permissions() = runOnUiThread { openInstallPermissionSettings() }
     }
 
@@ -77,41 +77,44 @@ class MainActivity : Activity() {
         var indexConnection: HttpURLConnection? = null
         var apkConnection: HttpURLConnection? = null
         var sessionId = -1
+        var committed = false
         try {
             indexConnection = (URL("https://f-droid.org/repo/index-v1.json").openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15000
-                readTimeout = 25000
+                readTimeout = 30000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "NeonAppStore/1.7.5")
+                setRequestProperty("User-Agent", "NeonAppStore/1.7.6")
             }
-            if (indexConnection.responseCode != HttpURLConnection.HTTP_OK) {
-                throw IllegalStateException("App catalog returned HTTP ${indexConnection.responseCode}.")
+            check(indexConnection.responseCode == HttpURLConnection.HTTP_OK) {
+                "App catalog returned HTTP \${indexConnection.responseCode}."
             }
-            val indexText = indexConnection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val packages = JSONObject(indexText).optJSONObject("packages")
-                ?: throw IllegalStateException("The app catalog response was invalid.")
-            val versions = packages.optJSONArray(packageName)
-                ?: throw IllegalStateException("This app is not currently listed in the F-Droid repository.")
+            val packages = JSONObject(indexConnection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
+                .optJSONObject("packages") ?: error("The app catalog response was invalid.")
+            val versions = packages.optJSONArray(packageName) ?: error("This app is not listed in the F-Droid repository.")
             var selected: JSONObject? = null
             for (i in 0 until versions.length()) {
                 val item = versions.optJSONObject(i) ?: continue
                 val minSdk = item.optInt("minSdkVersion", 1)
                 val maxSdk = item.optInt("maxSdkVersion", Int.MAX_VALUE)
-                if (Build.VERSION.SDK_INT in minSdk..maxSdk &&
+                val nativeCodes = item.optJSONArray("nativecode")
+                val abiCompatible = nativeCodes == null || nativeCodes.length() == 0 ||
+                    Build.SUPPORTED_ABIS.any { abi -> (0 until nativeCodes.length()).any { nativeCodes.optString(it) == abi } }
+                if (Build.VERSION.SDK_INT in minSdk..maxSdk && abiCompatible &&
                     (selected == null || item.optLong("versionCode") > selected.optLong("versionCode"))) {
                     selected = item
                 }
             }
-            val apkName = selected?.optString("apkName")?.takeIf { it.isNotBlank() && !it.contains("..") }
-                ?: throw IllegalStateException("No compatible APK was found for this device.")
+            val apk = selected ?: error("No APK compatible with this Android version and CPU was found.")
+            val apkName = apk.optString("apkName").takeIf { it.isNotBlank() && !it.contains("..") && !it.startsWith("/") }
+                ?: error("The catalog did not provide a valid APK filename.")
             apkConnection = (URL("https://f-droid.org/repo/$apkName").openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15000
-                readTimeout = 60000
+                readTimeout = 90000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "NeonAppStore/1.7.5")
+                setRequestProperty("User-Agent", "NeonAppStore/1.7.6")
             }
-            if (apkConnection.responseCode != HttpURLConnection.HTTP_OK) {
-                throw IllegalStateException("APK download returned HTTP ${apkConnection.responseCode}.")
+            check(apkConnection.responseCode == HttpURLConnection.HTTP_OK) {
+                "APK download returned HTTP \${apkConnection.responseCode}."
             }
             val installer = packageManager.packageInstaller
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
@@ -129,23 +132,25 @@ class MainActivity : Activity() {
                         session.fsync(output)
                     }
                 }
-                val callback = Intent(this, InstallStatusReceiver::class.java).setAction(InstallStatusReceiver.ACTION_INSTALL_STATUS)
+                val callback = Intent(this, InstallStatusReceiver::class.java)
+                    .setAction(InstallStatusReceiver.ACTION_INSTALL_STATUS)
                 val pending = PendingIntent.getBroadcast(
                     this, sessionId, callback,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
                 )
                 session.commit(pending.intentSender)
+                committed = true
             }
-            showMessage("Download complete. Android will ask you to confirm installation.")
+            showMessage("APK downloaded. Android's installer will request confirmation.")
         } catch (e: Exception) {
             if (sessionId >= 0) {
                 try { packageManager.packageInstaller.abandonSession(sessionId) } catch (_: Exception) { }
             }
-            showMessage("Could not install this app: ${e.message ?: "unknown error"}")
+            showMessage("Could not prepare this app: \${e.message ?: "unknown error"}")
         } finally {
             indexConnection?.disconnect()
             apkConnection?.disconnect()
-            installing.set(false)
+            if (!committed) installInProgress.set(false)
         }
     }
 
