@@ -77,7 +77,6 @@ class MainActivity : Activity() {
         var indexConnection: HttpURLConnection? = null
         var apkConnection: HttpURLConnection? = null
         var sessionId = -1
-        var committed = false
         try {
             indexConnection = (URL("https://f-droid.org/repo/index-v1.json").openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15000
@@ -139,9 +138,8 @@ class MainActivity : Activity() {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
                 )
                 session.commit(pending.intentSender)
-                committed = true
             }
-            showMessage("APK downloaded. Android's installer will request confirmation.")
+            showMessage("APK sent to Android Installer. Complete the system confirmation if prompted.")
         } catch (e: Exception) {
             if (sessionId >= 0) {
                 try { packageManager.packageInstaller.abandonSession(sessionId) } catch (_: Exception) { }
@@ -150,7 +148,8 @@ class MainActivity : Activity() {
         } finally {
             indexConnection?.disconnect()
             apkConnection?.disconnect()
-            if (!committed) installInProgress.set(false)
+            // Release the app-side queue after handoff; Android owns confirmation and installation.
+            installInProgress.set(false)
         }
     }
 
