@@ -30,14 +30,24 @@ class MainActivity : Activity() {
     }
 
     inner class StoreBridge {
-        @JavascriptInterface fun browseAndroidApps() { runOnUiThread { openPlayStore() } }
+        @JavascriptInterface fun browseAndroidApps() { runOnUiThread { openUrl("https://f-droid.org/en/packages/") } }
+        @JavascriptInterface fun browseGames() { runOnUiThread { openUrl("https://f-droid.org/en/categories/games/") } }
+        @JavascriptInterface fun openApp(packageName: String) {
+            runOnUiThread {
+                if (!packageName.matches(Regex("[A-Za-z0-9_.]+"))) return@runOnUiThread
+                openUrl("https://f-droid.org/en/packages/$packageName/")
+            }
+        }
         @JavascriptInterface fun installApk() { runOnUiThread { chooseApk() } }
         @JavascriptInterface fun permissions() { runOnUiThread { openInstallPermissionSettings() } }
     }
 
-    private fun openPlayStore() {
-        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps"))) }
-        catch (_: Exception) { Toast.makeText(this, "No browser available to open Google Play", Toast.LENGTH_LONG).show() }
+    private fun openUrl(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
+        } catch (_: Exception) {
+            Toast.makeText(this, "No compatible browser is available.", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun chooseApk() {
@@ -63,7 +73,7 @@ class MainActivity : Activity() {
             val apk = data?.data ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
                 openInstallPermissionSettings()
-                Toast.makeText(this, "Enable this app in Install unknown apps, then select the APK again.", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "Enable Neon App Store in Install unknown apps, then select the APK again.", Toast.LENGTH_LONG).show()
                 return
             }
             val install = Intent(Intent.ACTION_VIEW).apply {
