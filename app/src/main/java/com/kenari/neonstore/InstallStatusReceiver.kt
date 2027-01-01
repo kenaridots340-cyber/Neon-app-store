@@ -8,19 +8,28 @@ import android.os.Build
 import android.widget.Toast
 
 class InstallStatusReceiver : BroadcastReceiver() {
+    companion object {
+        const val ACTION_INSTALL_STATUS = "com.kenari.neonstore.INSTALL_STATUS"
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != ACTION_INSTALL_STATUS) return
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: ""
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            val confirmation = if (Build.VERSION.SDK_INT >= 33)
+            val confirmation: Intent? = if (Build.VERSION.SDK_INT >= 33) {
                 intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
-            else @Suppress("DEPRECATION") (intent.getParcelableExtra(Intent.EXTRA_INTENT) as? Intent)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_INTENT) as? Intent
+            }
             confirmation?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (confirmation != null) context.startActivity(confirmation)
+            else Toast.makeText(context, "Android requires installation approval.", Toast.LENGTH_LONG).show()
             return
         }
         val text = if (status == PackageInstaller.STATUS_SUCCESS) "Installation completed."
-            else "Installation did not complete: $message"
+            else "Android could not complete installation: $message"
         Toast.makeText(context, text, Toast.LENGTH_LONG).show()
     }
 }
