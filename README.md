@@ -10,3 +10,4 @@ Android / Fire OS catalog shell using the supplied neon store branding. Includes
 
 ## Build
 GitHub Actions builds the debug APK and ZIP on pushes to main. This is a development/debug APK, not a signed production release.
+ it works on android 1 or later
