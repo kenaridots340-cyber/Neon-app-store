@@ -1,0 +1,15 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+android {
+    namespace 'com.kenari.neonstore'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.kenari.neonstore'
+        minSdk 23
+        targetSdk 28
+        versionCode 10701
+        versionName '1.7.1'
+    }
+}
