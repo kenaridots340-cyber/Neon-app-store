@@ -85,7 +85,7 @@ class MainActivity : Activity() {
                 setRequestProperty("User-Agent", "NeonAppStore/1.7.6")
             }
             check(indexConnection.responseCode == HttpURLConnection.HTTP_OK) {
-                "App catalog returned HTTP \${indexConnection.responseCode}."
+                "App catalog returned HTTP ${indexConnection.responseCode}."
             }
             val packages = JSONObject(indexConnection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
                 .optJSONObject("packages") ?: error("The app catalog response was invalid.")
@@ -113,7 +113,7 @@ class MainActivity : Activity() {
                 setRequestProperty("User-Agent", "NeonAppStore/1.7.6")
             }
             check(apkConnection.responseCode == HttpURLConnection.HTTP_OK) {
-                "APK download returned HTTP \${apkConnection.responseCode}."
+                "APK download returned HTTP ${apkConnection.responseCode}."
             }
             val installer = packageManager.packageInstaller
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
@@ -144,7 +144,7 @@ class MainActivity : Activity() {
             if (sessionId >= 0) {
                 try { packageManager.packageInstaller.abandonSession(sessionId) } catch (_: Exception) { }
             }
-            showMessage("Could not prepare this app: \${e.message ?: "unknown error"}")
+            showMessage("Could not prepare this app: ${e.message ?: "unknown error"}")
         } finally {
             indexConnection?.disconnect()
             apkConnection?.disconnect()
