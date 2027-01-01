@@ -121,7 +121,7 @@ class MainActivity : Activity() {
             sessionId = installer.createSession(params)
             installer.openSession(sessionId).use { session ->
                 apkConnection.inputStream.use { input ->
-                    session.openWrite("base.apk", 0, apkConnection.contentLengthLong).use { output ->
+                    session.openWrite("base.apk", 0, apkConnection.contentLength.toLong()).use { output ->
                         val buffer = ByteArray(64 * 1024)
                         while (true) {
                             val count = input.read(buffer)
